@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="media/icon.png" alt="Mascot logo" width="120">
+</p>
+
 # Mascot
 
 Your accounts, your choice. In the tools you already use.
