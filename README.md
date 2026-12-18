@@ -1,10 +1,39 @@
 # Mascot
 
-A local account switcher. Choose an account for **official Claude Code in the same window**, or run official Claude directly in a terminal. Codex (GPT) and Antigravity accounts get their own profile folders and run in the official `codex` / `agy` CLI. No separate editor environment or editor login is required.
+Your accounts, your choice. In the tools you already use.
 
-Mascot is an independent companion. It has no replacement chat, model API client, subscription proxy, token importer or automatic quota rotation.
+A local account switcher for official Claude Code, Codex and Antigravity.
+Choose a profile, sign in through the official tool and keep control of every switch.
 
-## Account safety by design
+[What is Mascot?](#what-is-mascot) · [How it works](#how-it-works) · [Get started](#get-started) · [Explore the project](#explore-the-project)
+
+> **Preview:** The current source includes Codex and Antigravity profiles. The published v0.2.2 release predates those additions. Real-account isolation, especially for Antigravity, still needs manual validation; see the [manual validation checklist](docs/manual-validation.md).
+
+## What is Mascot?
+
+Working with more than one account should not mean moving credentials between tools. Mascot keeps named local profiles and lets you choose which one to use with the official application.
+
+For Claude Code, switch the account profile in the same editor window or open Claude in a terminal. For Codex and Antigravity, open the official CLI in a terminal with the selected profile. Mascot is an independent companion, with no replacement chat, model API client, subscription proxy, token importer or automatic quota rotation.
+
+## Why Mascot?
+
+| What you need | What Mascot brings together |
+| --- | --- |
+| A clear choice of account | Named profiles for Claude, Codex and Antigravity |
+| Official tools and sign-in | Claude Code in the same window and official CLI sessions |
+| Separate local profiles | A dedicated configuration directory for each account |
+| Control over switching | Explicit actions, with no automatic rotation or prompt submission |
+| Continuity between tasks | Reviewed local handoffs with summaries and file references |
+
+## How it works
+
+1. **Add a profile.** Choose a provider and give the account a label.
+2. **Sign in through the official tool.** Claude opens after switching and reloading; Codex and Antigravity open in a terminal.
+3. **Verify the identity.** Check the account in the official tool; a Mascot label alone is not proof of sign-in.
+4. **Choose when to switch.** Stop existing Claude sessions before switching; CLI profiles can run in separate terminals.
+5. **Carry context deliberately.** Create and review a handoff when needed, then submit it yourself.
+
+## Built around explicit control
 
 **These exclusions are intentional: Mascot keeps a narrow scope to reduce account risk and leave authentication and chat with official Claude.**
 
@@ -15,7 +44,9 @@ Mascot is an independent companion. It has no replacement chat, model API client
 
 **Mascot cannot guarantee that your Claude account will never be restricted or banned.** These boundaries are design choices to reduce risk, not a guarantee of account safety or approval from Anthropic. Follow Anthropic's applicable terms and your organization's policies.
 
-## Download and install
+## Get started
+
+### Download and install
 
 - [Open VSX](https://open-vsx.org/extension/Mascot/mascot) — install `Mascot.mascot` from a compatible editor's extension registry.
 - [GitHub Releases](https://github.com/mahtifarahani/Mascot/releases/latest) — release notes, VSIX packages and checksums.
@@ -23,7 +54,7 @@ Mascot is an independent companion. It has no replacement chat, model API client
 
 For manual installation, open the editor's Command Palette, run **Extensions: Install from VSIX…** and select the downloaded file. Install the official Claude Code extension separately. This preview is validated on macOS Apple Silicon.
 
-## Use
+### Use Claude Code
 
 After installation, open Mascot and add account labels. Local builds produce `artifacts/mascot-0.2.2.vsix`.
 
@@ -35,7 +66,7 @@ After installation, open Mascot and add account labels. Local builds produce `ar
 
 **Open terminal** runs official Claude directly with the chosen profile. It does not change existing terminals, shell startup files or the selected chat profile. The standalone CLI also works without opening an editor.
 
-## Codex (GPT) and Antigravity accounts
+### Use Codex (GPT) and Antigravity
 
 When adding a label, choose **Claude**, **Codex (GPT)** or **Antigravity**. Codex and Antigravity accounts never change Claude Code settings and need no reload:
 
@@ -48,7 +79,7 @@ When adding a label, choose **Claude**, **Codex (GPT)** or **Antigravity**. Code
 | Codex | `~/.mascot/accounts/<uuid>/codex` | `CODEX_HOME` |
 | Antigravity | `~/.mascot/accounts/<uuid>/antigravity` | `GEMINI_HOME` |
 
-A new Codex profile gets a `config.toml` with ChatGPT sign-in, file credential storage inside that folder and no update check at startup. Antigravity runs with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so its sign-in stays in the profile folder and does not use the shared macOS Keychain slot. Mascot never reads those files. The official tools must already be installed: `codex` (or the one bundled in the ChatGPT app) and `agy`. Mascot never installs them.
+In the current source, a new Codex profile gets a `config.toml` with ChatGPT sign-in, file credential storage inside that folder and no update check at startup. Antigravity runs with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1` so its sign-in stays in the profile folder and does not use the shared macOS Keychain slot. Mascot never reads those files. The official tools must already be installed: `codex` (or the one bundled in the ChatGPT app) and `agy`. Mascot never installs them.
 
 > Login separation for Antigravity depends on the installed `agy` honoring the file-storage flag. Verify it once with two accounts (see manual validation).
 
@@ -83,7 +114,15 @@ node dist/mascot.mjs run ACCOUNT_UUID /absolute/project
 
 Save a task summary with optional file references, branch, commit and changed file names. Review it before sharing across personal and organizational accounts. Open it with the chosen profile and manually paste the reference into official Claude. No transcript, live tools, permissions or hidden context is migrated; no prompt is automatically submitted. Profiles share project files: stop other writers or use separate worktrees.
 
-## Development
+## Explore the project
+
+| Guide | What you will find |
+| --- | --- |
+| [Implementation report](docs/implementation.md) | Design decisions, behavior and validation results |
+| [Manual validation](docs/manual-validation.md) | Real-account and interface acceptance checks |
+| [Publishing](docs/release.md) | Release and registry workflow |
+
+### Development
 
 ```sh
 pnpm install
