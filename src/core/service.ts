@@ -4,9 +4,10 @@ import { access, lstat, readFile, readdir, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
-import { AccountId, Editor, HandoffDraft, type AuthStatus, type Handoff, type SetupStatus } from '../protocol';
-import { CLEARED_CLAUDE_ENV, isolatedEnv, run, type Runner } from './process';
+import { Account, AccountId, Editor, HandoffDraft, type AuthStatus, type Handoff, type SetupStatus } from '../protocol';
+import { CLEARED_CLAUDE_ENV, isolatedEnv, run, toolEnv, type Runner } from './process';
 import { exists, Store } from './store';
+import type { Tool } from './tools';
 
 const EDITORS: Record<Editor, string> = {
   cursor: '/Applications/Cursor.app/Contents/Resources/app/bin/cursor',
@@ -14,6 +15,11 @@ const EDITORS: Record<Editor, string> = {
 };
 const HandoffSchema = HandoffDraft.extend({ id: AccountId, createdAt: z.string().datetime(), accountId: AccountId, workspace: z.string(), branch: z.string(), commit: z.string(), changes: z.array(z.string()), references: z.array(z.string()) });
 const Prepared = z.object({ version: z.literal(1), accountId: AccountId, editor: Editor, configDir: z.string(), dataDir: z.string().optional() });
+const ToolPrepared = z.object({ version: z.literal(1), accountId: AccountId, provider: z.enum(['codex', 'antigravity']), profileDir: z.string() });
+// Seeded once into a fresh Codex profile: subscription sign-in only, credentials kept in this
+// folder, and no update check while Mascot runs it. Users may edit it later through Codex.
+const CODEX_CONFIG = '# Created by Mascot for this account profile.\nforced_login_method = "chatgpt"\ncli_auth_credentials_store = "file"\ncheck_for_update_on_startup = false\n';
+const TOOL_NAME: Record<Tool, string> = { codex: 'Codex', antigravity: 'Antigravity' };
 
 export class Service {
   constructor(readonly store: Store, readonly assets: string, readonly runner: Runner = run, readonly editorPaths: Record<Editor, string> = EDITORS) {}
@@ -21,8 +27,67 @@ export class Service {
     AccountId.parse(id);
     return this.store.path('accounts', id, 'claude');
   }
+  /** Codex uses accounts/<uuid>/codex as CODEX_HOME; Antigravity uses accounts/<uuid>/antigravity as GEMINI_HOME. */
+  toolProfilePath(id: string, tool: Tool): string {
+    AccountId.parse(id);
+    return this.store.path('accounts', id, tool === 'codex' ? 'codex' : 'antigravity');
+  }
+  accountProfilePath(account: Account): string {
+    return account.provider === 'claude' ? this.profilePath(account.id) : this.toolProfilePath(account.id, account.provider);
+  }
+  async accountPrepared(account: Account): Promise<boolean> {
+    return account.provider === 'claude' ? this.profilePrepared(account.id) : this.toolProfilePrepared(account.id);
+  }
+  private async toolAccount(id: string): Promise<Account & { provider: Tool }> {
+    const account = await this.store.account(id);
+    if (account.provider === 'claude') throw new Error('This is a Claude account. Use it through official Claude Code.');
+    return account as Account & { provider: Tool };
+  }
+  private toolMarker(id: string, tool: Tool): string {
+    return this.store.path('accounts', id, `${tool}-prepared.json`);
+  }
+  async toolProfilePrepared(id: string): Promise<boolean> {
+    const account = await this.store.account(id);
+    if (account.provider === 'claude') return false;
+    const marker = this.toolMarker(id, account.provider);
+    const profile = this.toolProfilePath(id, account.provider);
+    await this.store.guard(marker); await this.store.guard(profile);
+    if (!(await exists(marker)) || !(await exists(profile))) return false;
+    const value = ToolPrepared.safeParse(await this.store.read(marker));
+    return value.success && value.data.accountId === id && value.data.provider === account.provider && value.data.profileDir === profile;
+  }
+  /** Creates only this account's empty official profile folder. It never copies or reads a sign-in. */
+  async prepareToolProfile(id: string): Promise<{ provider: Tool; profileDir: string }> {
+    const account = await this.toolAccount(id);
+    const profile = this.toolProfilePath(id, account.provider);
+    if (!(await this.toolProfilePrepared(id))) {
+      await this.store.guard(profile);
+      if (await exists(profile) && (await readdir(profile)).length) throw new Error(`Unrecognized existing ${TOOL_NAME[account.provider]} profile files were left unchanged.`);
+      await this.store.directory('accounts', id, account.provider);
+      if (account.provider === 'codex') await this.store.writeBytes(join(profile, 'config.toml'), Buffer.from(CODEX_CONFIG));
+      await this.store.write(this.toolMarker(id, account.provider), { version: 1, accountId: id, provider: account.provider, profileDir: profile });
+    }
+    return { provider: account.provider, profileDir: profile };
+  }
+  toolEnvironment(id: string, tool: Tool): NodeJS.ProcessEnv {
+    return toolEnv(tool, this.toolProfilePath(id, tool), this.store.root, id);
+  }
+  /** Explicit, user-requested status check through the official CLI. Only the exit code is used. */
+  async authForTool(id: string, executable: string): Promise<AuthStatus> {
+    const account = await this.toolAccount(id);
+    const name = TOOL_NAME[account.provider];
+    if (!(await this.toolProfilePrepared(id))) return { state: 'unknown', message: `Open this account once to prepare its ${name} profile.` };
+    if (!isAbsolute(executable)) throw new Error(`The official ${name} executable must be an absolute path.`);
+    const profile = this.toolProfilePath(id, account.provider);
+    const args = account.provider === 'codex' ? ['login', 'status'] : ['login', '--status'];
+    const result = await this.runner(executable, args, { cwd: profile, env: this.toolEnvironment(id, account.provider) });
+    if (result.code === 0) return { state: 'signed-in', method: name, checkedAt: new Date().toISOString() };
+    if (result.code === 1) return { state: 'signed-out', checkedAt: new Date().toISOString() };
+    return { state: 'unavailable', message: `Could not verify the selected ${name} profile. Check the account inside official ${name}.` };
+  }
   async profilePrepared(id: string): Promise<boolean> {
-    await this.store.account(id);
+    const account = await this.store.account(id);
+    if (account.provider !== 'claude') return false;
     const marker = this.store.path('accounts', id, 'claude-prepared.json');
     const settings = join(this.profilePath(id), 'settings.json');
     await this.store.guard(marker); await this.store.guard(settings);
@@ -31,7 +96,8 @@ export class Service {
     return value.accountId === id && value.configDir === this.profilePath(id);
   }
   async prepareProfile(id: string): Promise<string> {
-    await this.store.account(id);
+    const account = await this.store.account(id);
+    if (account.provider !== 'claude') throw new Error(`This is a ${TOOL_NAME[account.provider]} account. Open it in a terminal instead of Claude Code.`);
     const config = this.profilePath(id);
     if (!(await this.profilePrepared(id))) {
       const settings = join(config, 'settings.json');

@@ -1,5 +1,17 @@
 # Mascot 0.2.2 implementation report
 
+## Codex (GPT) and Antigravity accounts
+
+At the user's request, accounts now have a provider: `claude` (default; registry entries without a provider stay Claude), `codex` or `antigravity`. Labels are unique per provider. Claude behavior, paths and the binding are unchanged; `Binding.use` and `prepareProfile` refuse non-Claude accounts, so they can never change `claudeCode.*` settings.
+
+`src/core/tools.ts` finds the official executables read-only (PATH, `~/.local/bin`, Homebrew, the ChatGPT app bundle and the official OpenAI editor extension for Codex). It never installs, updates or runs anything; refresh shows availability only. `Service.prepareToolProfile` creates an empty owned folder `accounts/<uuid>/codex` or `accounts/<uuid>/antigravity` through Store guards and refuses unrecognized existing files. A new Codex profile gets `config.toml` with `forced_login_method = "chatgpt"`, `cli_auth_credentials_store = "file"` and `check_for_update_on_startup = false`.
+
+`toolEnv` (`src/core/process.ts`) shares the strict allowlist of the Claude environment and sets only `CODEX_HOME`, or `GEMINI_HOME` plus `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1`, the older `AGY_ACP_FORCE_FILE_STORAGE=1` and `AGY_CLI_DISABLE_AUTO_UPDATE=true`. API keys, the parent's profile pointers and Claude variables are not inherited. The panel's **Sign in** opens `codex login` / `agy login` and **Open** runs the CLI, both as direct terminal processes (`shellPath`, `strictEnv`, no shell). **Check sign-in** is explicit and runs `codex login status` / `agy login --status`; only the exit code is used (0 signed in, 1 signed out, other unavailable) and output is never shown. Handoffs can target any account; non-Claude targets open the CLI and copy the reference for manual pasting. The CLI adds `--provider`, `login`, `--codex` and `--agy`.
+
+Mascot never reads, copies or migrates the tools' credential files, and Keychain is not accessed. Antigravity login separation relies on the installed `agy` honoring the file-storage flag (string present in cli-1.6.0; T3 Code issue #41973 reports shared Keychain use without it). It has not been verified with real accounts and is a manual item.
+
+Validation: TypeScript, 47 unit/regression tests (including `tests/tools.test.ts`), the CLI smoke extended with offline fake `codex`/`agy` executables (profile pointer, no key/pointer leak, `login` argv, status exit code), packaging and the packaged extension smoke (Codex/Antigravity accounts rejected by the native Claude binding with settings unchanged) passed. In this agent environment the extension smoke needed `SHELL=/bin/sh`: VS Code otherwise resolves the user's login shell, which exports `ANTHROPIC_BASE_URL`/`ANTHROPIC_AUTH_TOKEN`, and Mascot correctly refuses switching with an active provider override. One existing test needs the normal `HOME` because it checks socket path length. No real login was performed.
+
 ## Account safety documentation
 
 README now explains that the absence of replacement chat, model API calls, subscription proxying, token handling, automatic quota rotation and automatic handoff submission is intentional to reduce account risk. It explicitly avoids promising protection from account restrictions or bans or claiming Anthropic approval. This is a documentation-only clarification; runtime behavior is unchanged. Validation: reviewed against the documented product boundaries and checked with `git diff --check`.

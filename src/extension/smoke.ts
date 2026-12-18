@@ -33,7 +33,13 @@ export async function run(): Promise<void> {
   assert.equal(official.exports.openCount(), 1, 'The command routes to the official panel API, not an editor launcher.');
   await binding.restore();
   assert.equal(vscode.workspace.getConfiguration('claudeCode').inspect('environmentVariables')?.globalValue, undefined);
+  // Codex and Antigravity accounts never change the official Claude settings.
+  for (const provider of ['codex', 'antigravity'] as const) {
+    const other = await store.add('Smoke account', provider);
+    await assert.rejects(binding.use(other.id), /Only Claude accounts/);
+    assert.equal(vscode.workspace.getConfiguration('claudeCode').inspect('environmentVariables')?.globalValue, undefined);
+  }
   await own.exports.refresh();
   assert.deepEqual((await readdir(root)).sort(), ['.mascot-owned.json', 'accounts', 'accounts.json', 'bindings']);
-  console.log('MASCOT_EXTENSION_SMOKE_PASSED: packaged UI, native settings switch/restore, same-window command routing; offline fake Claude only.');
+  console.log('MASCOT_EXTENSION_SMOKE_PASSED: packaged UI, native settings switch/restore, same-window command routing, Codex/Antigravity accounts kept out of Claude settings; offline fake Claude only.');
 }

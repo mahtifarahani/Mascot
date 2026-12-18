@@ -16,11 +16,33 @@ export const run: Runner = (file, args, options) => new Promise((resolve, reject
 // Do not inherit OAuth tokens, API keys, provider overrides, an existing editor IPC socket,
 // Electron mode, NODE_OPTIONS, or shell startup hooks from the parent process.
 export function isolatedEnv(configDir: string, root: string, accountId: string, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  return { ...baseEnv(root, accountId, source), CLAUDE_CONFIG_DIR: configDir };
+}
+
+/**
+ * Strict environment for the official Codex CLI or Antigravity CLI. Only the documented
+ * profile-directory variables are set; API keys, tokens and the parent's profile pointers
+ * are never inherited. Each official tool keeps its own login inside the selected folder.
+ */
+export function toolEnv(provider: 'codex' | 'antigravity', profileDir: string, root: string, accountId: string, source: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
+  const env = baseEnv(root, accountId, source);
+  if (provider === 'codex') env.CODEX_HOME = profileDir;
+  else {
+    env.GEMINI_HOME = profileDir;
+    // Keep the official sign-in in this profile's folder instead of the shared macOS Keychain
+    // slot, and never self-update during a Mascot action. Current and older flag names.
+    env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1';
+    env.AGY_ACP_FORCE_FILE_STORAGE = '1';
+    env.AGY_CLI_DISABLE_AUTO_UPDATE = 'true';
+  }
+  return env;
+}
+
+function baseEnv(root: string, accountId: string, source: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {};
   const allowed = ['HOME', 'USER', 'LOGNAME', 'SHELL', 'LANG', 'LC_ALL', 'LC_CTYPE', 'TMPDIR', 'DISPLAY', 'SSH_AUTH_SOCK', '__CF_USER_TEXT_ENCODING', 'HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY', 'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'SSL_CERT_FILE', 'SSL_CERT_DIR', 'NODE_EXTRA_CA_CERTS'];
   for (const key of allowed) if (source[key]) env[key] = source[key];
   env.PATH = [...new Set([...(source.PATH ?? '').split(delimiter), join(homedir(), '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'].filter(Boolean))].join(delimiter);
-  env.CLAUDE_CONFIG_DIR = configDir;
   env.MASCOT_ROOT = root;
   env.MASCOT_ACCOUNT_ID = accountId;
   return env;

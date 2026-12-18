@@ -69,7 +69,8 @@ export class Binding {
     try { await action(); } finally { await rm(lock, { recursive: true }); }
   }
   private async useLocked(id: string): Promise<void> {
-    AccountId.parse(id); await this.store.account(id);
+    AccountId.parse(id);
+    if ((await this.store.account(id)).provider !== 'claude') throw new Error('Only Claude accounts can be selected for Claude Code.');
     const directory = this.store.path('accounts', id, 'claude');
     const before = this.port.read();
     this.checkOverrides(before);

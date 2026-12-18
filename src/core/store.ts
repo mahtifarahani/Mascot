@@ -3,13 +3,13 @@ import { chmod, lstat, mkdir, readFile, readdir, realpath, rename, rm, writeFile
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { z } from 'zod';
-import { Account, AccountId } from '../protocol';
+import { Account, AccountId, Provider } from '../protocol';
 
 const Registry = z.object({ version: z.literal(1), accounts: z.array(Account).max(20) });
 export const DEFAULT_ROOT = join(homedir(), '.mascot');
 const MARKER = '.mascot-owned.json';
 function protectedLocation(path: string): boolean {
-  const forbidden = [homedir(), '/', '/Applications', join(homedir(), '.claude'), join(homedir(), '.cursor'), join(homedir(), '.vscode'), join(homedir(), 'Library')];
+  const forbidden = [homedir(), '/', '/Applications', join(homedir(), '.claude'), join(homedir(), '.codex'), join(homedir(), '.gemini'), join(homedir(), '.antigravity'), join(homedir(), '.cursor'), join(homedir(), '.vscode'), join(homedir(), 'Library')];
   return forbidden.some(p => path === p || (p !== homedir() && p !== '/' && path.startsWith(p + '/')));
 }
 
@@ -116,19 +116,20 @@ export class Store {
       return accounts;
     } finally { await rm(lock, { recursive: true }); }
   }
-  async add(name: string): Promise<Account> {
-    const account = Account.parse({ id: randomUUID(), name, createdAt: new Date().toISOString() });
+  async add(name: string, provider: Provider = 'claude'): Promise<Account> {
+    const account = Account.parse({ id: randomUUID(), name, createdAt: new Date().toISOString(), provider });
     await this.mutate(accounts => {
-      if (accounts.some(a => a.name.toLowerCase() === account.name.toLowerCase())) throw new Error('An account with this name already exists.');
+      // Labels are unique per official tool, so "Personal" can exist for Claude and Codex.
+      if (accounts.some(a => a.provider === account.provider && a.name.toLowerCase() === account.name.toLowerCase())) throw new Error('An account with this name already exists for this tool.');
       return [...accounts, account];
     });
     return account;
   }
   async rename(id: string, name: string): Promise<void> {
-    await this.account(id);
+    const current = await this.account(id);
     name = Account.shape.name.parse(name);
     await this.mutate(accounts => {
-      if (accounts.some(a => a.id !== id && a.name.toLowerCase() === name.toLowerCase())) throw new Error('An account with this name already exists.');
+      if (accounts.some(a => a.id !== id && a.provider === current.provider && a.name.toLowerCase() === name.toLowerCase())) throw new Error('An account with this name already exists for this tool.');
       return accounts.map(a => a.id === id ? { ...a, name } : a);
     });
   }

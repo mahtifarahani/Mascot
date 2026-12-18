@@ -22,6 +22,13 @@ Open terminal for each label: official Claude must run directly in the selected 
 
 Create and review a local handoff, choose another account and manually submit its copied reference. Nothing should be sent automatically. Handoffs are summaries/file references, not session migration.
 
+## Codex (GPT) and Antigravity
+
+1. Add two Codex labels. For each, use Sign in and complete the official ChatGPT login in its terminal with a different account. Check sign-in for both, then Open each and confirm the identity inside Codex. Confirm `~/.codex` is unchanged.
+2. Repeat with two Antigravity labels and `agy`. Check that signing in to the second does not change the first (switch back and forth several times). If both show the same identity, the installed `agy` ignores file storage: stop and do not claim separation.
+3. Confirm Codex/Antigravity accounts never change `claudeCode.environmentVariables` and never reload the window.
+4. Missing `codex` or `agy` must show an install instruction and disable the buttons, never install anything.
+
 ## Failure and interface
 
 Missing official Claude should show an install instruction, never install automatically. Managed settings or credential/provider overrides should prevent switching. Untrusted/remote contexts should block mutations. Removing an inactive label should retain all files/sign-ins; removing the current chat profile is blocked. Refresh must perform no auth probe, launch or download.

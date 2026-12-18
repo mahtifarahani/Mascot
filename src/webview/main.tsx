@@ -2,11 +2,17 @@ import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent } from 'react';
 import { createRoot } from 'react-dom/client';
 import { accountHue } from '../palette';
-import type { AccountView, HandoffDraft, Request, Snapshot } from '../protocol';
+import type { AccountView, HandoffDraft, Provider, Request, Snapshot } from '../protocol';
 import './style.css';
 
 type Tab = 'accounts' | 'handoffs';
 type Saved = { tab?: Tab; selectedId?: string; draft?: HandoffDraft; newHandoff?: boolean };
+const PROVIDERS: { id: Provider; label: string; short: string }[] = [
+  { id: 'claude', label: 'Claude', short: 'Claude' },
+  { id: 'codex', label: 'Codex (GPT)', short: 'Codex' },
+  { id: 'antigravity', label: 'Antigravity', short: 'Antigravity' },
+];
+const providerInfo = (id: Provider) => PROVIDERS.find(p => p.id === id)!;
 
 declare function acquireVsCodeApi(): { postMessage(value: Request): void; getState(): Saved | undefined; setState(value: Saved): void };
 const vscode = acquireVsCodeApi();
@@ -34,8 +40,9 @@ function Icon({ name, size = 16 }: { name: 'arrow' | 'plus' | 'refresh' | 'folde
 // Selected profile and verified sign-in are different facts; only an explicit auth check may claim "verified".
 function standing(account: AccountView): { tone: 'ok' | 'warn' | 'idle'; label: string; detail: string } {
   const { auth } = account;
-  if (auth.state === 'signed-in') return { tone: 'ok', label: 'Signed in', detail: auth.email ?? 'Verified with official Claude' };
-  if (auth.state === 'signed-out') return { tone: 'warn', label: 'Signed out', detail: 'Sign in through official Claude' };
+  const tool = providerInfo(account.provider).short;
+  if (auth.state === 'signed-in') return { tone: 'ok', label: 'Signed in', detail: auth.email ?? `Verified with official ${tool}` };
+  if (auth.state === 'signed-out') return { tone: 'warn', label: 'Signed out', detail: `Sign in through official ${tool}` };
   if (auth.state === 'unavailable') return { tone: 'idle', label: 'Check failed', detail: auth.message ?? 'Could not check sign-in' };
   return { tone: 'idle', label: 'Not checked', detail: account.current ? 'Selected for Claude · sign-in not verified' : 'Sign-in not checked yet' };
 }
@@ -47,6 +54,7 @@ function App() {
   const [selectedId, setSelectedId] = useState(saved.selectedId ?? '');
   const [adding, setAdding] = useState(false);
   const [name, setName] = useState('');
+  const [provider, setProvider] = useState<Provider>('claude');
   const [renaming, setRenaming] = useState(false);
   const [newHandoff, setNewHandoff] = useState(!!saved.newHandoff);
   const [draft, setDraft] = useState<HandoffDraft>(saved.draft ?? emptyDraft);
@@ -80,12 +88,15 @@ function App() {
     return () => window.removeEventListener('message', receive);
   }, []);
 
-  const accounts = snapshot?.accounts ?? [];
+  // Grouped by official tool so Claude, Codex and Antigravity accounts stay together.
+  const accounts = PROVIDERS.flatMap(p => (snapshot?.accounts ?? []).filter(a => a.provider === p.id));
   const selected = accounts.find(a => a.id === selectedId) ?? accounts.find(a => a.current) ?? accounts[0];
   const busy = !!snapshot?.busy;
   const disabled = busy || !snapshot?.trusted;
   const official = !!snapshot?.officialAvailable;
   const canLaunch = !disabled && official;
+  const toolReady = (p: Provider) => p === 'claude' ? official : !!snapshot?.tools[p];
+  const canRun = (account: AccountView) => !disabled && toolReady(account.provider);
   const notice = snapshot?.notice && snapshot.notice !== dismissed ? snapshot.notice : '';
   const error = snapshot?.error && snapshot.error !== dismissed ? snapshot.error : '';
   const accountName = (id: string) => accounts.find(a => a.id === id)?.name;
@@ -93,7 +104,7 @@ function App() {
   const addAccount = () => {
     if (!name.trim()) return;
     knownIds.current = accounts.map(a => a.id);
-    send({ type: 'add', name: name.trim() });
+    send({ type: 'add', name: name.trim(), provider });
     setName(''); setAdding(false);
   };
   const showAdd = () => { setTab('accounts'); setAdding(true); setRenaming(false); setName(''); };
@@ -111,7 +122,7 @@ function App() {
 
   return <main aria-busy={busy}>
     <header className="brand">
-      <div className="brand-lockup"><img src={brand} alt="" /><div><h1>Mascot</h1>{snapshot && <p>Claude accounts</p>}</div></div>
+      <div className="brand-lockup"><img src={brand} alt="" /><div><h1>Mascot</h1>{snapshot && <p>Claude, Codex & Antigravity</p>}</div></div>
       <button className="icon-button" title="Refresh account list" aria-label="Refresh account list" disabled={busy} onClick={() => send({ type: 'refresh' })}><Icon name="refresh" /></button>
     </header>
     <nav role="tablist" aria-label="Main navigation">
@@ -124,7 +135,7 @@ function App() {
     {!snapshot && !fatal && <div className="skeleton" role="status" aria-label="Loading accounts"><span /><span /><span /></div>}
     {snapshot && <>
       {!snapshot.trusted && <div className="alert warn" role="alert"><Icon name="shield" /><span>Mascot is read-only here. Open a trusted local workspace to switch accounts.</span></div>}
-      {snapshot.trusted && !official && <div className="alert warn" role="alert"><span>Install the official <strong>Claude Code</strong> extension to switch accounts. Mascot never installs it for you.</span></div>}
+      {snapshot.trusted && !official && accounts.some(a => a.provider === 'claude') && <div className="alert warn" role="alert"><span>Install the official <strong>Claude Code</strong> extension to switch Claude accounts. Mascot never installs it for you.</span></div>}
       {snapshot.busy && <div className="alert" role="status"><span className="loader" /><span>{snapshot.busy}</span></div>}
       {notice && <div className="alert success" role="status"><Icon name="check" /><span>{notice}</span><button className="icon-button dismiss" aria-label="Dismiss message" onClick={() => setDismissed(notice)}><Icon name="close" size={12} /></button></div>}
       {error && <div className="alert error" role="alert"><span>{error}</span><button className="icon-button dismiss" aria-label="Dismiss message" onClick={() => setDismissed(error)}><Icon name="close" size={12} /></button></div>}
@@ -132,13 +143,14 @@ function App() {
       {tab === 'accounts' ? <section className="accounts-content" id="panel-accounts" role="tabpanel" aria-labelledby="tab-accounts">
         {adding && <form className="inline-form" onKeyDown={closeOnEscape(() => setAdding(false))} onSubmit={e => { e.preventDefault(); addAccount(); }}>
           <div className="form-heading"><label htmlFor="account-name">New account</label><button className="icon-button" type="button" aria-label="Cancel adding account" onClick={() => setAdding(false)}><Icon name="close" size={14} /></button></div>
+          <div className="provider-picker" role="radiogroup" aria-label="Official tool">{PROVIDERS.map(p => <button key={p.id} type="button" role="radio" aria-checked={provider === p.id} className={provider === p.id ? 'is-selected' : ''} onClick={() => setProvider(p.id)}>{p.label}</button>)}</div>
           <div className="input-action"><input id="account-name" autoFocus value={name} onChange={e => setName(e.target.value)} maxLength={60} placeholder="e.g. Personal, Work" required /><button className="primary" disabled={disabled || !name.trim()} type="submit">Add</button></div>
-          <p className="hint">Only a label. You sign in later through official Claude.</p>
+          <p className="hint">Only a label. You sign in later through official {providerInfo(provider).short}{provider === 'claude' ? '' : ' in a terminal'}.</p>
         </form>}
 
         {!accounts.length && !adding && <div className="empty-state">
-          <h2>Add your first account</h2><p>Give each Claude subscription a label, then switch between them in one click.</p>
-          <ol className="steps"><li><span>1</span><div>Add a label</div></li><li><span>2</span><div>Choose <b>Use account</b></div></li><li><span>3</span><div>Sign in once in official Claude</div></li></ol>
+          <h2>Add your first account</h2><p>Give each Claude, Codex (GPT) or Antigravity subscription a label, then switch between them in one click.</p>
+          <ol className="steps"><li><span>1</span><div>Add a label and choose its tool</div></li><li><span>2</span><div>Choose <b>Use account</b> or <b>Open</b></div></li><li><span>3</span><div>Sign in once in the official tool</div></li></ol>
           <button className="primary" disabled={disabled} onClick={showAdd}><Icon name="plus" /> Add account</button>
         </div>}
 
@@ -156,12 +168,21 @@ function App() {
           >
             <span className="avatar" style={{ '--hue': accountHue(account.id) } as CSSProperties}>{[...account.name][0]?.toUpperCase()}<span className={`dot ${status.tone}`} role="img" aria-label={status.label} title={status.label} /></span>
             <span className="account-info"><strong>{account.name}</strong><span>{status.detail}</span></span>
+            <span className={`provider-tag ${account.provider}`}>{providerInfo(account.provider).short}</span>
             {account.current && <span className="current-label">Current</span>}
           </button>;
         })}</div>}
 
         {selected && standingNow && <div className="account-actions" key={selected.id}>
           <div className="action-head"><h2>{selected.name}</h2><span className={`chip ${standingNow.tone}`}>{standingNow.label}</span></div>
+          {selected.provider !== 'claude' ? <>
+            <button className="primary full" disabled={!canRun(selected)} onClick={() => send({ type: 'terminal', id: selected.id })}>Open {providerInfo(selected.provider).short}<Icon name="arrow" /></button>
+            <p className="hint">{toolReady(selected.provider) ? `Runs official ${providerInfo(selected.provider).short} in a terminal with this account's own profile. No reload; other accounts keep running.` : `Install the official ${selected.provider === 'codex' ? 'Codex CLI (or the ChatGPT app)' : 'Antigravity CLI (agy)'} first. Mascot never installs it for you.`}</p>
+            <div className="quick-actions">
+              <button className="secondary" disabled={!canRun(selected)} title={`Run the official ${providerInfo(selected.provider).short} sign-in for this profile`} onClick={() => send({ type: 'login', id: selected.id })}><Icon name="shield" size={14} />Sign in</button>
+              <button className="secondary" disabled={!canRun(selected) || !selected.profileReady} title={selected.profileReady ? `Ask official ${providerInfo(selected.provider).short} whether this profile is signed in` : 'The profile is created the first time you open or sign in to this account'} onClick={() => send({ type: 'auth', id: selected.id })}><Icon name="check" size={14} />Check sign-in</button>
+            </div>
+          </> : <>
           {selected.current
             ? <button className="primary full" disabled={!canLaunch} onClick={() => send({ type: 'claude' })}>Open Claude<Icon name="arrow" /></button>
             : <button className="primary full" disabled={!canLaunch} onClick={() => send({ type: 'switch', id: selected.id })}>Use account<Icon name="arrow" /></button>}
@@ -171,6 +192,7 @@ function App() {
             <button className="secondary" disabled={!canLaunch || !selected.profileReady} title={selected.profileReady ? 'Ask official Claude who is signed in' : 'The profile is created the first time you use this account'} onClick={() => send({ type: 'auth', id: selected.id })}><Icon name="check" size={14} />Check sign-in</button>
             {selected.current && <button className="secondary" disabled={!canLaunch} title="Copies /usage for you to paste into Claude" onClick={() => send({ type: 'usage' })}><Icon name="gauge" size={14} />Usage</button>}
           </div>
+          </>}
           {selected.auth.checkedAt && <p className="hint">Last checked {new Date(selected.auth.checkedAt).toLocaleString()}. Check again only if you signed in or out since.</p>}
           {selected.auth.state === 'unavailable' && selected.auth.message && <p className="hint">{selected.auth.message}</p>}
 
@@ -180,7 +202,7 @@ function App() {
               {renaming
                 ? <form className="inline-form" onKeyDown={closeOnEscape(() => setRenaming(false))} onSubmit={e => { e.preventDefault(); send({ type: 'rename', id: selected.id, name }); setRenaming(false); }}><label htmlFor="rename-name">Account name</label><div className="input-action"><input id="rename-name" autoFocus value={name} maxLength={60} onChange={e => setName(e.target.value)} required /><button className="primary" type="submit" disabled={disabled || !name.trim()}>Save</button></div></form>
                 : <button className="text-button" disabled={disabled} onClick={() => { setRenaming(true); setName(selected.name); }}>Rename label</button>}
-              <dl className="paths"><dt>Claude profile</dt><dd className="plain">{selected.profileReady ? 'Prepared' : 'Created on first use'}</dd><dt>Folder</dt><dd>{selected.configDir}</dd></dl>
+              <dl className="paths"><dt>{providerInfo(selected.provider).short} profile</dt><dd className="plain">{selected.profileReady ? 'Prepared' : 'Created on first use'}</dd><dt>Folder</dt><dd>{selected.configDir}</dd></dl>
               <button className="text-button remove" disabled={disabled || selected.current} title={selected.current ? 'Switch to another profile before removing this label' : 'Remove the label only. Account files and sign-ins are kept.'} onClick={() => send({ type: 'remove', id: selected.id })}>Remove from list</button>
             </div>
           </details>
@@ -188,8 +210,8 @@ function App() {
         {snapshot.canRestore && <div className="restore"><button className="text-button" disabled={disabled || !official} onClick={() => send({ type: 'restore' })}><Icon name="back" size={13} />Use previous Claude profile</button><p className="hint">Return to the profile selected before Mascot.</p></div>}
       </section> : <section className="handoffs-content" id="panel-handoffs" role="tabpanel" aria-labelledby="tab-handoffs">
         {!newHandoff ? <>
-          {snapshot.handoffs.length > 0 ? <div className="section-toolbar"><span>Saved handoffs</span><button className="secondary new-handoff" disabled={disabled || !selected} onClick={() => setNewHandoff(true)}><Icon name="plus" size={14} /> New</button></div> : <div className="empty-state"><h2>Continue in another account</h2><p>Save a short summary of your task, then pick it up with a different Claude account. Nothing is sent automatically.</p>{selected ? <button className="primary new-handoff" disabled={disabled} onClick={() => setNewHandoff(true)}><Icon name="plus" /> New handoff</button> : <button className="secondary" disabled={disabled} onClick={showAdd}>Add an account first</button>}</div>}
-          <div className="saved-handoffs">{snapshot.handoffs.map(h => <button key={h.id} className="handoff-row" disabled={disabled || !official} title="Continue with a Claude account" onClick={() => send({ type: 'open-handoff', id: h.id })}><Icon name="folder" /><span><strong>{h.title}</strong><small>{[accountName(h.accountId), new Date(h.createdAt).toLocaleDateString()].filter(Boolean).join(' · ')}</small></span><Icon name="arrow" size={14} /></button>)}</div>
+          {snapshot.handoffs.length > 0 ? <div className="section-toolbar"><span>Saved handoffs</span><button className="secondary new-handoff" disabled={disabled || !selected} onClick={() => setNewHandoff(true)}><Icon name="plus" size={14} /> New</button></div> : <div className="empty-state"><h2>Continue in another account</h2><p>Save a short summary of your task, then pick it up with a different account. Nothing is sent automatically.</p>{selected ? <button className="primary new-handoff" disabled={disabled} onClick={() => setNewHandoff(true)}><Icon name="plus" /> New handoff</button> : <button className="secondary" disabled={disabled} onClick={showAdd}>Add an account first</button>}</div>}
+          <div className="saved-handoffs">{snapshot.handoffs.map(h => <button key={h.id} className="handoff-row" disabled={disabled} title="Continue with another account" onClick={() => send({ type: 'open-handoff', id: h.id })}><Icon name="folder" /><span><strong>{h.title}</strong><small>{[accountName(h.accountId), new Date(h.createdAt).toLocaleDateString()].filter(Boolean).join(' · ')}</small></span><Icon name="arrow" size={14} /></button>)}</div>
         </> : selected ? <form className="handoff-form" onKeyDown={closeOnEscape(() => setNewHandoff(false))} onSubmit={e => { e.preventDefault(); handoffCount.current = snapshot.handoffs.length; send({ type: 'handoff', id: selected.id, draft }); }}>
           <div className="form-heading"><h2>New handoff</h2><button type="button" className="icon-button" aria-label="Close handoff form" onClick={() => setNewHandoff(false)}><Icon name="close" /></button></div>
           {accounts.length > 1 ? <><label htmlFor="source-account">From account</label><select id="source-account" value={selected.id} onChange={e => setSelectedId(e.target.value)}>{accounts.map(a => <option key={a.id} value={a.id}>{a.name}</option>)}</select></> : <p className="hint source-account">From {selected.name}</p>}

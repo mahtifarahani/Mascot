@@ -7,7 +7,8 @@ import { Store, DEFAULT_ROOT } from '../core/store';
 import { Service } from '../core/service';
 import { Binding, type SettingsPort } from '../core/binding';
 import { CLEARED_CLAUDE_ENV, isolatedEnv } from '../core/process';
-import { Request, type AuthStatus, type Snapshot } from '../protocol';
+import { findToolExecutable, toolAvailable, type Tool } from '../core/tools';
+import { Request, type Account, type AuthStatus, type Snapshot } from '../protocol';
 import { accountHue, hslToHex } from '../palette';
 
 const Variables = z.array(z.object({ name: z.string(), value: z.string() }));
@@ -36,9 +37,11 @@ export function createClaudeSettingsPort(): SettingsPort {
 }
 
 type Pending = { id?: string; handoff?: string };
+const TOOL_NAME: Record<Tool, string> = { codex: 'Codex', antigravity: 'Antigravity' };
 const BUSY: Record<Request['type'], string> = {
   refresh: 'Refreshing…', add: 'Adding account…', rename: 'Saving name…', remove: 'Removing label…', switch: 'Waiting for your confirmation…',
-  restore: 'Waiting for your confirmation…', terminal: 'Opening terminal…', auth: 'Asking official Claude for sign-in status…',
+  restore: 'Waiting for your confirmation…', terminal: 'Opening terminal…', auth: 'Asking the official tool for sign-in status…',
+  login: 'Opening official sign-in…',
   claude: 'Opening Claude…', usage: 'Opening Claude…', handoff: 'Saving handoff…', 'open-handoff': 'Waiting for your choice…',
 };
 class AccountsPanel implements vscode.WebviewViewProvider {
@@ -92,7 +95,7 @@ class AccountsPanel implements vscode.WebviewViewProvider {
     const values = entries.filter(v => v.name === 'CLAUDE_CONFIG_DIR');
     const directory = values.length === 1 ? values[0].value : values.length === 0 ? process.env.CLAUDE_CONFIG_DIR : undefined;
     if (!directory) return undefined;
-    return (await this.store.list()).find(a => this.service.profilePath(a.id) === resolve(directory))?.id;
+    return (await this.store.list()).find(a => a.provider === 'claude' && this.service.profilePath(a.id) === resolve(directory))?.id;
   }
   private requireTrust(): void {
     if (!vscode.workspace.isTrusted || vscode.env.remoteName) throw new Error('Use a trusted, local workspace.');
@@ -142,10 +145,12 @@ class AccountsPanel implements vscode.WebviewViewProvider {
     try {
       const current = await this.currentAccount();
       const snapshot: Snapshot = {
-        accounts: await Promise.all((await this.store.list()).map(async a => ({ ...a, current: current === a.id, profileReady: await this.service.profilePrepared(a.id), configDir: this.service.profilePath(a.id), auth: this.statuses.get(a.id) ?? { state: 'unknown' } }))),
+        accounts: await Promise.all((await this.store.list()).map(async a => ({ ...a, current: current === a.id, profileReady: await this.service.accountPrepared(a), configDir: this.service.accountProfilePath(a), auth: this.statuses.get(a.id) ?? { state: 'unknown' } }))),
         handoffs: await this.service.handoffs(), root: this.store.root, workspace: vscode.workspace.workspaceFolders?.[0]?.uri.fsPath,
         trusted: vscode.workspace.isTrusted && !vscode.env.remoteName,
         officialAvailable: !!vscode.extensions.getExtension('anthropic.claude-code'), canRestore: await this.binding.canRestore(),
+        // Read-only executable lookups: nothing is launched, installed or probed.
+        tools: { codex: await toolAvailable('codex'), antigravity: await toolAvailable('antigravity') },
         busy: this.busy, notice: this.notice, error: this.error,
       };
       await this.view.webview.postMessage({ type: 'snapshot', snapshot });
@@ -200,14 +205,39 @@ class AccountsPanel implements vscode.WebviewViewProvider {
   }
   async terminal(id: string): Promise<void> {
     this.requireTrust();
-    const executable = await this.officialCli();
     const account = await this.store.account(id);
+    if (account.provider !== 'claude') { await this.toolTerminal(account as Account & { provider: Tool }, []); return; }
+    const executable = await this.officialCli();
     const config = await this.service.prepareProfile(id);
     const folders = vscode.workspace.workspaceFolders ?? [];
     const cwd = folders[0]?.uri.scheme === 'file' ? folders[0].uri.fsPath : config;
     const terminal = vscode.window.createTerminal({ name: `Claude · ${account.name}`, shellPath: executable, shellArgs: [], cwd, strictEnv: true, env: isolatedEnv(config, this.store.root, id) });
     terminal.show();
     this.notice = 'Opened official Claude in this terminal with the selected profile. Existing terminals and shell settings were not changed.';
+  }
+  /** Runs the official Codex or Antigravity CLI directly (no shell) with this account's own profile folder. */
+  private async toolTerminal(account: Account & { provider: Tool }, args: string[]): Promise<void> {
+    const executable = await findToolExecutable(account.provider);
+    const { profileDir } = await this.service.prepareToolProfile(account.id);
+    const folders = vscode.workspace.workspaceFolders ?? [];
+    const cwd = args.length || folders[0]?.uri.scheme !== 'file' ? profileDir : folders[0].uri.fsPath;
+    const name = TOOL_NAME[account.provider];
+    const terminal = vscode.window.createTerminal({ name: `${name}${args.length ? ' sign-in' : ''} · ${account.name}`, shellPath: executable, shellArgs: args, cwd, strictEnv: true, env: this.service.toolEnvironment(account.id, account.provider) });
+    terminal.show();
+    this.notice = args.length
+      ? `Opened the official ${name} sign-in for ${account.name}. Choose the intended account there, then use Check sign-in.`
+      : `Opened official ${name} in a terminal with ${account.name}'s profile. Existing terminals and shell settings were not changed.`;
+  }
+  private async login(id: string): Promise<void> {
+    this.requireTrust();
+    const account = await this.store.account(id);
+    if (account.provider === 'claude') throw new Error('Claude accounts sign in inside official Claude after Use account.');
+    await this.toolTerminal(account as Account & { provider: Tool }, ['login']);
+  }
+  private async auth(id: string): Promise<AuthStatus> {
+    const account = await this.store.account(id);
+    if (account.provider === 'claude') return this.service.authForProfile(id, await this.officialCli());
+    return this.service.authForTool(id, await findToolExecutable(account.provider));
   }
   private async handle(request: Request): Promise<void> {
     if (request.type === 'refresh') { await this.publish(); return; }
@@ -216,12 +246,12 @@ class AccountsPanel implements vscode.WebviewViewProvider {
     try {
       this.requireTrust();
       switch (request.type) {
-        case 'add': await this.store.add(request.name); break;
+        case 'add': await this.store.add(request.name, request.provider); break;
         case 'rename': await this.store.rename(request.id, request.name); break;
         case 'remove': {
           const account = await this.store.account(request.id);
           if (await this.currentAccount() === request.id) throw new Error('Choose another Claude profile before removing this label.');
-          if (await vscode.window.showWarningMessage(`Remove ${account.name} from the list? Claude profile files and sign-ins will be kept.`, { modal: true }, 'Remove from list')) { await this.store.remove(request.id); await this.rememberAuth(request.id); }
+          if (await vscode.window.showWarningMessage(`Remove ${account.name} from the list? Profile files and sign-ins will be kept.`, { modal: true }, 'Remove from list')) { await this.store.remove(request.id); await this.rememberAuth(request.id); }
           break;
         }
         case 'switch': await this.switchAccount(request.id); break;
@@ -234,7 +264,8 @@ class AccountsPanel implements vscode.WebviewViewProvider {
           }
           break;
         case 'terminal': await this.terminal(request.id); break;
-        case 'auth': await this.rememberAuth(request.id, await this.service.authForProfile(request.id, await this.officialCli())); break;
+        case 'auth': await this.rememberAuth(request.id, await this.auth(request.id)); break;
+        case 'login': await this.login(request.id); break;
         case 'claude': await this.openClaude(); break;
         case 'usage': await this.openClaude(true); break;
         case 'handoff': {
@@ -248,12 +279,18 @@ class AccountsPanel implements vscode.WebviewViewProvider {
         case 'open-handoff': {
           const handoff = (await this.service.handoffs()).find(h => h.id === request.id);
           if (!handoff) throw new Error('Handoff not found.');
-          const target = await vscode.window.showQuickPick((await this.store.list()).map(a => ({ label: a.name, description: a.id })), { title: 'Choose the Claude account' });
+          const accounts = await this.store.list();
+          const target = await vscode.window.showQuickPick(accounts.map(a => ({ label: a.name, detail: a.provider === 'claude' ? 'Claude' : TOOL_NAME[a.provider], description: a.id })), { title: 'Choose the account to continue with' });
           if (!target) break;
-          if (await this.currentAccount() === target.description) {
+          const chosen = accounts.find(a => a.id === target.description)!;
+          if (chosen.provider !== 'claude' || await this.currentAccount() === chosen.id) {
             await vscode.window.showTextDocument(vscode.Uri.file(await this.service.handoffPath(handoff.id)), { preview: false });
             await vscode.env.clipboard.writeText(await this.service.handoffText(handoff.id));
-          } else await this.switchAccount(target.description, handoff.id);
+            if (chosen.provider !== 'claude') {
+              await this.toolTerminal(chosen as Account & { provider: Tool }, []);
+              this.notice = `Handoff opened and its reference copied. Paste it into official ${TOOL_NAME[chosen.provider]} when ready.`;
+            }
+          } else await this.switchAccount(chosen.id, handoff.id);
           break;
         }
       }
